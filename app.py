@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import shutil
 import hashlib
 import zipfile
@@ -7,30 +8,38 @@ import tempfile
 import subprocess
 from io import BytesIO
 
-import cv2
 import streamlit as st
 import streamlit.components.v1 as components
 from PIL import Image, ImageOps
 
-st.set_page_config(page_title="소재 규격 검수기", layout="centered")
+st.set_page_config(page_title="소재 규격 검수기", layout="wide")
 
 IMAGE_TYPES = ["jpg", "jpeg", "png", "webp"]
 VIDEO_TYPES = ["mp4", "mov", "avi"]
 PREVIEW_MAX = (720, 900)
 
 
+RATIOS = {"3:4": (3, 4), "4:5": (4, 5), "9:16": (9, 16), "1:1": (1, 1), "16:9": (16, 9)}
+
+
+def matches_ratio(w, h, fmt):
+    a, b = RATIOS[fmt]
+    # Allow one pixel of rounding on either axis.
+    return w > 0 and h > 0 and abs(w * b - h * a) <= max(a, b)
+
+
 def ratio_label(w, h):
-    if not h:
+    if not w or not h:
         return "-"
-    r = w / h
-    for label, value, tolerance in [("3:4", .75, .03), ("4:5", .8, .03), ("9:16", 9/16, .03), ("1:1", 1, .03), ("16:9", 16/9, .05)]:
-        if abs(r-value) < tolerance:
-            return label
-    return f"{r:.2f}:1"
+    candidates = [label for label in RATIOS if matches_ratio(w, h, label)]
+    if candidates:
+        return min(candidates, key=lambda label: abs(w - h * target_ratio(label)))
+    return f"{w/h:.3f}:1"
 
 
 def target_ratio(fmt):
-    return 4/5 if fmt == "4:5" else 9/16
+    a, b = RATIOS[fmt]
+    return a / b
 
 
 def file_identity(upload):
@@ -46,31 +55,41 @@ def temp_upload(upload):
         return out.name
 
 
-def get_video_info(upload):
-    # 동일 파일의 메타데이터는 세션 내에서 재사용. 큰 파일을 캐시로 복제하지 않음.
-    key = f"meta:{file_identity(upload)}"
-    if key in st.session_state:
-        return st.session_state[key]
-    path = None
-    try:
-        path = temp_upload(upload)
-        cap = cv2.VideoCapture(path)
-        if not cap.isOpened():
-            result = (0, 0, 0.0, 0.0)
-        else:
-            w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fps = float(cap.get(cv2.CAP_PROP_FPS))
-            frames = float(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            cap.release()
-            result = (w, h, fps, frames/fps if fps > 0 else 0.0)
-        st.session_state[key] = result
-        return result
-    except Exception:
-        return 0, 0, 0.0, 0.0
-    finally:
-        if path and os.path.exists(path):
-            os.remove(path)
+def probe_video(path):
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path],
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    metadata = json.loads(result.stdout)
+    streams = metadata.get("streams", [])
+    video = next((s for s in streams if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    if video is None or not video.get("width") or not video.get("height"):
+        raise ValueError("영상 해상도를 확인할 수 없습니다.")
+    audio = next((s for s in streams if s["codec_type"] == "audio"), None)
+    rotation = next(
+        (d["rotation"] for d in video.get("side_data_list", []) if "rotation" in d),
+        video.get("tags", {}).get("rotate", 0),
+    )
+    w, h = video["width"], video["height"]
+    if round(float(rotation)) % 180 == 90:
+        w, h = h, w
+    duration = metadata.get("format", {}).get("duration", "0")
+    return video, audio, w, h, float(duration) if duration != "N/A" else 0.0
+
+
+def get_video_info(upload, cache, key):
+    if key not in cache:
+        path = None
+        try:
+            path = temp_upload(upload)
+            _, _, w, h, duration = probe_video(path)
+            cache[key] = (w, h, duration)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            cache[key] = (0, 0, 0.0)
+        finally:
+            if path:
+                os.remove(path)
+    return cache[key]
 
 
 def load_image(upload):
@@ -132,120 +151,117 @@ def image_bytes(img, extension):
 
 
 def video_filter(w, h, fmt, mode, position="중앙", bg_color="검은색"):
-    ratio = target_ratio(fmt)
-    if mode == "crop":
-        if abs(w/h-ratio) < .001:
-            return None
-        if w/h > ratio:
-            cw = max(2, int(h*ratio)//2*2)
-            x = 0 if position == "좌측" else w-cw if position == "우측" else (w-cw)//2
-            return f"crop={cw}:{h}:{max(0,x//2*2)}:0"
-        ch = max(2, int(w/ratio)//2*2)
-        y = 0 if position == "상단" else h-ch if position == "하단" else (h-ch)//2
-        return f"crop={w}:{ch}:0:{max(0,y//2*2)}"
-    if abs(w/h-ratio) < .001:
+    a, b = RATIOS[fmt]
+    # Both dimensions must be even for browser-compatible YUV 4:2:0.
+    if w * b == h * a and w % 2 == h % 2 == 0:
         return None
+    a, b = 2 * a, 2 * b
+    if mode == "crop":
+        units = min(w // a, h // b)
+        if units < 1:
+            raise ValueError("선택한 비율로 크롭하기에는 영상 해상도가 너무 작습니다.")
+        cw, ch = a * units, b * units
+        x = {"좌측": 0, "우측": w - cw}.get(position, (w - cw) // 2)
+        y = {"상단": 0, "하단": h - ch}.get(position, (h - ch) // 2)
+        return f"crop={cw}:{ch}:{x}:{y}:exact=1"
+    units = max(math.ceil(w / a), math.ceil(h / b))
     color = "white" if bg_color == "흰색" else "black"
-    if w/h > ratio:
-        nh = max(h, int(w/ratio + .999999))
-        nh += nh % 2
-        return f"pad={w}:{nh}:0:(oh-ih)/2:{color}"
-    nw = max(w, int(h*ratio + .999999))
-    nw += nw % 2
-    return f"pad={nw}:{h}:(ow-iw)/2:0:{color}"
+    return f"pad={a * units}:{b * units}:(ow-iw)/2:(oh-ih)/2:{color}"
 
 
 def transform_video(upload, fmt, mode, position, bg_color="검은색"):
-    src = dst = None
-    try:
-        src = temp_upload(upload)
-        cap = cv2.VideoCapture(src)
-        if not cap.isOpened():
-            raise RuntimeError("영상을 열 수 없습니다.")
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        cap.release()
-        if not w or not h:
-            raise RuntimeError("영상 해상도를 확인할 수 없습니다.")
+    with tempfile.TemporaryDirectory() as directory:
+        src = os.path.join(directory, "source" + os.path.splitext(upload.name)[1])
+        dst = os.path.join(directory, "result.mp4")
+        upload.seek(0)
+        with open(src, "wb") as file:
+            shutil.copyfileobj(upload, file, length=1024 * 1024)
+        video, audio, w, h, _ = probe_video(src)
+        if video.get("sample_aspect_ratio") not in (None, "N/A", "0:1", "1:1"):
+            raise ValueError("픽셀 종횡비가 1:1인 영상만 해상도 조정 없이 변환할 수 있습니다.")
         filt = video_filter(w, h, fmt, mode, position, bg_color)
-        if filt is None:
-            # 비율이 이미 일치하면 재인코딩 없이 MP4로 remux
-            filt = None
-        fd, dst = tempfile.mkstemp(suffix=".mp4")
-        os.close(fd)
-        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src]
+        cmd = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", src, "-map", f"0:{video['index']}"]
         if filt:
-            cmd += ["-vf", filt, "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-threads", "2", "-pix_fmt", "yuv420p"]
+            cmd += ["-vf", filt]
+        if filt or (video.get("codec_name"), video.get("pix_fmt")) != ("h264", "yuv420p"):
+            cmd += ["-c:v", "libx264", "-crf", "16", "-preset", "fast", "-threads", "2", "-pix_fmt", "yuv420p"]
         else:
             cmd += ["-c:v", "copy"]
-        cmd += ["-c:a", "copy", "-movflags", "+faststart", dst]
+        if audio:
+            cmd += ["-map", f"0:{audio['index']}"]
+            if audio.get("codec_name") == "aac" and audio.get("profile") == "LC":
+                cmd += ["-c:a", "copy"]
+            else:
+                cmd += ["-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-movflags", "+faststart", dst]
         try:
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError("영상 변환 시간이 5분을 초과했습니다.")
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("영상 변환 시간이 5분을 초과했습니다.") from exc
         if result.returncode:
             raise RuntimeError((result.stderr or "FFmpeg 오류")[-1800:])
-        cap = cv2.VideoCapture(dst)
-        rw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        rh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        cap.release()
-        with open(dst, "rb") as f:
-            data = f.read()
-        return data, (w, h), (rw, rh)
-    finally:
-        for path in (src, dst):
-            if path and os.path.exists(path):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+        _, _, rw, rh, _ = probe_video(dst)
+        a, b = RATIOS[fmt]
+        if rw * b != rh * a:
+            raise RuntimeError(f"영상 결과가 목표 비율과 다릅니다. ({rw} × {rh})")
+        with open(dst, "rb") as file:
+            return file.read(), (w, h), (rw, rh)
 
 
 def copy_button(value):
-    data = json.dumps(value, ensure_ascii=False)
+    data = json.dumps(value, ensure_ascii=False).replace("<", r"\u003c")
     components.html(f'''<button id="copy" style="width:100%;padding:11px;border:1px solid #ddd;border-radius:8px;background:white;cursor:pointer" onclick="copyText()">📋 검수 결과 복사</button>
-    <script>async function copyText(){{let t={data};try{{await navigator.clipboard.writeText(t)}}catch(e){{let a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();document.execCommand('copy');a.remove()}}let b=document.getElementById('copy');b.innerText='✅ 복사 완료';setTimeout(()=>b.innerText='📋 검수 결과 복사',1500)}}</script>''', height=55)
+    <script>async function copyText(){{let t={data};try{{await navigator.clipboard.writeText(t)}}catch(e){{let a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();let copied=document.execCommand('copy');a.remove();if(!copied){{document.getElementById('copy').innerText='복사 실패';return}}}}let b=document.getElementById('copy');b.innerText='✅ 복사 완료';setTimeout(()=>b.innerText='📋 검수 결과 복사',1500)}}</script>''', height=55)
 
 
 @st.fragment
 def validation_section():
-    st.header("🔍 소재 검수")
     option = st.radio("검수할 유형을 선택하세요", ["이미지", "영상", "캐러셀"], horizontal=True, key="check_type")
     files = st.file_uploader(f"{option} 파일을 선택하세요", accept_multiple_files=True, key="check_uploader")
     if not files:
+        st.session_state.pop("check_video_metadata", None)
         return
     results = []
+    previous = st.session_state.get("check_video_metadata", {})
+    metadata = {}
     for upload in files:
         ext = os.path.splitext(upload.name)[1].lower()
         if option == "이미지" or (option == "캐러셀" and ext in (".jpg", ".jpeg", ".png", ".webp")):
             try:
-                img = load_image(upload)
-                w, h = img.size
+                with Image.open(upload) as img:
+                    w, h = img.size
+                    if img.getexif().get(274) in (5, 6, 7, 8):
+                        w, h = h, w
+                upload.seek(0)
+                with Image.open(upload) as img:
+                    img.verify()
                 label = ratio_label(w, h)
-                if abs(w/h-.8) < .05:
+                if matches_ratio(w, h, "4:5"):
                     results.append(f"✅ {upload.name}: 이상없음 ({w}x{h}, {label})")
                 else:
                     results.append(f"❌ {upload.name}: 이미지 사이즈가 틀립니다. 4:5 사이즈로 수정이 필요합니다. (현재 {w}x{h}, {label})")
-                img.close()
             except Exception:
                 results.append(f"❌ {upload.name}: 파일을 읽는 중 오류가 발생했습니다.")
         elif option == "영상" or (option == "캐러셀" and ext in (".mp4", ".mov", ".avi")):
-            w, h, _, _ = get_video_info(upload)
+            key = file_identity(upload)
+            if key in previous:
+                metadata[key] = previous[key]
+            w, h, _ = get_video_info(upload, metadata, key)
             if not w or not h:
                 results.append(f"❌ {upload.name}: 영상 데이터를 읽을 수 없습니다.")
                 continue
             label = ratio_label(w, h)
-            r = w/h
             if option == "영상":
-                results.append(f"✅ {upload.name}: 이상없음 ({w}x{h}, {label})" if abs(r-9/16)<.05 else f"⚠️ {upload.name}: 현재 사이즈가 {w}x{h} ({label})입니다. 9:16 사이즈가 아니므로, 그대로 진행 시 위아래가 잘려 업로드됩니다.")
-            elif abs(r-.8)<.05:
+                results.append(f"✅ {upload.name}: 이상없음 ({w}x{h}, {label})" if matches_ratio(w, h, "9:16") else f"⚠️ {upload.name}: 현재 사이즈가 {w}x{h} ({label})입니다. 9:16 사이즈가 아니므로, 그대로 진행 시 위아래가 잘려 업로드됩니다.")
+            elif matches_ratio(w, h, "4:5"):
                 results.append(f"✅ {upload.name}: 이상없음 ({w}x{h}, {label})")
-            elif abs(r-16/9)<.1:
+            elif matches_ratio(w, h, "16:9"):
                 results.append(f"❌ {upload.name}: 가로형(16:9) 영상입니다. 위아래 검은색 또는 흰색 바를 추가하여 4:5 비율로 수정 후 전달 부탁드립니다. (패스트페이퍼 수정 불가, 현재 {w}x{h})")
             else:
                 results.append(f"⚠️ {upload.name}: 4:5 비율이 아닙니다. 그대로 진행 시 위아래가 잘릴 수 있습니다. (현재 {w}x{h}, {label})")
         else:
             results.append(f"❌ {upload.name}: 지원하지 않는 파일 형식입니다.")
+    st.session_state["check_video_metadata"] = metadata
     text = "\n".join(results)
     st.code(text, language=None, wrap_lines=True)
     copy_button(text)
@@ -264,65 +280,78 @@ def image_section(mode):
     if crop:
         hpos = st.radio("좌우 크롭 기준", ["좌측", "중앙", "우측"], horizontal=True, key="image_crop_horizontal")
         vpos = st.radio("상하 크롭 기준", ["상단", "중앙", "하단"], horizontal=True, key="image_crop_vertical")
+    key = f"{prefix}_prepared"
     if not files:
+        st.session_state.pop(key, None)
+        st.session_state.pop(f"{prefix}_zip", None)
         return
-    st.subheader("🖼️ 크롭 결과" if crop else "🖼️ 여백 추가 결과")
-    for i, upload in enumerate(files):
-        try:
-            img = load_image(upload)
-            w, h = img.size
-            if crop:
-                pos = hpos if w/h > target_ratio(fmt) else vpos
-                out = crop_image(img, fmt, pos)
-                direction = pos
-            else:
-                out, direction = pad_image(img, fmt, bg_color)
-            nw, nh = out.size
-            st.write(f"**{upload.name}**")
-            st.caption(f"원본: {w} × {h} → 결과: {nw} × {nh} / {fmt} / {direction}")
-            st.image(preview_image(out), use_container_width=True)
-            ext = os.path.splitext(upload.name)[1].lower()
-            # 개별 파일은 클릭 시 원본 해상도 그대로 저장
-            data, output_ext, mime = image_bytes(out, ext)
-            name = os.path.splitext(upload.name)[0]
-            suffix = "" if crop else ("_white_padding" if bg_color == "흰색" else "_black_padding")
-            st.download_button(f"⬇️ {upload.name} 다운로드", data, file_name=f"{name}_{fmt.replace(':','x')}{suffix}{output_ext}", mime=mime, key=f"{prefix}_download_{i}")
-            img.close()
-            out.close()
-            st.divider()
-        except Exception as e:
-            st.error(f"❌ {upload.name}: 이미지 처리 중 오류가 발생했습니다.")
-            st.caption(str(e))
-    # ZIP은 요청할 때만 생성하고 설정/파일이 바뀌면 이전 결과를 숨김
     signature = (fmt, hpos, vpos, bg_color, tuple(file_identity(f) for f in files))
-    key = f"{prefix}_zip"
-    if st.button("📦 전체 다운로드 준비", key=f"{prefix}_prepare", use_container_width=True):
-        zbuf = BytesIO()
-        count = 0
-        with st.spinner("ZIP 파일 생성 중..."):
-            with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as archive:
-                for upload in files:
-                    try:
-                        img = load_image(upload)
-                        w, h = img.size
-                        if crop:
-                            out = crop_image(img, fmt, hpos if w/h > target_ratio(fmt) else vpos)
-                        else:
-                            out, _ = pad_image(img, fmt, bg_color)
-                        data, output_ext, _ = image_bytes(out, os.path.splitext(upload.name)[1].lower())
-                        name = os.path.splitext(upload.name)[0]
-                        suffix = "" if crop else ("_white_padding" if bg_color == "흰색" else "_black_padding")
-                        archive.writestr(f"{name}_{fmt.replace(':','x')}{suffix}{output_ext}", data)
-                        count += 1
-                        img.close()
-                        out.close()
-                    except Exception as e:
-                        st.warning(f"{upload.name}: ZIP 추가 실패 ({e})")
-        st.session_state[key] = (signature, zbuf.getvalue(), count)
-    result = st.session_state.get(key)
-    if result and result[0] == signature and result[2] > 0:
-        suffix = "cropped_images" if crop else ("white_padding_images" if bg_color == "흰색" else "black_padding_images")
-        st.download_button(f"⬇️ 전체 {fmt} 이미지 다운로드 ({result[2]}개)", result[1], file_name=f"{fmt.replace(':','x')}_{suffix}.zip", mime="application/zip", use_container_width=True, key=f"{prefix}_zip_download")
+    prepared = st.session_state.get(key)
+    if prepared and prepared[0] != signature:
+        st.session_state.pop(key)
+        prepared = None
+
+    prepare = st.button("다운로드 준비", key=f"{prefix}_prepare", use_container_width=True)
+    outputs = {}
+    names = set()
+    columns = st.columns(min(3, len(files)))
+    for i, upload in enumerate(files):
+        with columns[i % len(columns)]:
+            st.text(upload.name)
+            try:
+                with load_image(upload) as img:
+                    w, h = img.size
+                    if crop:
+                        direction = hpos if w / h > target_ratio(fmt) else vpos
+                        out = crop_image(img, fmt, direction)
+                    else:
+                        out, direction = pad_image(img, fmt, bg_color)
+                    with out:
+                        nw, nh = out.size
+                        st.caption(f"{w} × {h} → {nw} × {nh} · {direction}")
+                        with preview_image(out) as preview:
+                            st.image(preview, use_container_width=True)
+                        if prepare:
+                            base, ext = os.path.splitext(os.path.basename(upload.name))
+                            data, output_ext, mime = image_bytes(out, ext.lower())
+                            suffix = "" if crop else ("_white_padding" if bg_color == "흰색" else "_black_padding")
+                            stem = f"{base}_{fmt.replace(':', 'x')}{suffix}"
+                            filename = f"{stem}{output_ext}"
+                            duplicate = 2
+                            while filename.casefold() in names:
+                                filename = f"{stem}_{duplicate}{output_ext}"
+                                duplicate += 1
+                            names.add(filename.casefold())
+                            outputs[i] = (filename, data, mime)
+            except Exception as exc:
+                st.error(f"이미지 처리 실패 · {exc}")
+            current = outputs if prepare else prepared[1] if prepared else {}
+            if i in current:
+                filename, data, mime = current[i]
+                st.download_button("다운로드", data, file_name=filename, mime=mime, key=f"{prefix}_download_{i}", on_click="ignore")
+
+    zip_key = f"{prefix}_zip"
+    if prepare:
+        st.session_state[key] = (signature, outputs)
+        st.session_state.pop(zip_key, None)
+        if len(outputs) > 1:
+            zbuf = BytesIO()
+            with zipfile.ZipFile(zbuf, "w") as archive:
+                for filename, data, _ in outputs.values():
+                    archive.writestr(filename, data)
+            st.session_state[zip_key] = zbuf.getvalue()
+    elif not prepared:
+        st.session_state.pop(zip_key, None)
+
+    if zip_key in st.session_state:
+        st.download_button(
+            f"전체 다운로드 ({len(st.session_state[key][1])}개)",
+            st.session_state[zip_key],
+            file_name=f"{fmt.replace(':', 'x')}_{prefix}.zip",
+            mime="application/zip",
+            key=f"{prefix}_zip_download",
+            on_click="ignore",
+        )
 
 
 @st.fragment
@@ -333,13 +362,24 @@ def video_section(mode):
     st.caption("원본 영상을 확대/축소하지 않고 선택한 비율의 영역만 크롭합니다. 영상은 한 번에 1개씩 처리합니다." if crop else "원본 영상을 확대/축소하지 않고 선택한 색상의 여백을 추가하여 선택한 비율로 만듭니다. 영상은 한 번에 1개씩 처리합니다.")
     fmt = st.radio("변환할 영상 비율", ["4:5", "9:16"], horizontal=True, key=f"{prefix}_format")
     bg_color = "검은색" if crop else st.radio("여백 색상", ["검은색", "흰색"], horizontal=True, key=f"{prefix}_color")
-    if not shutil.which("ffmpeg"):
-        st.error("FFmpeg가 설치되어 있지 않습니다. packages.txt에 ffmpeg를 추가해주세요.")
-    upload = st.file_uploader("크롭할 영상을 선택하세요" if crop else "여백을 추가할 영상을 선택하세요", type=VIDEO_TYPES, key=f"{prefix}_uploader")
-    if not upload:
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        st.error("ffmpeg와 ffprobe를 설치해야 합니다.")
         return
-    w, h, fps, duration = get_video_info(upload)
+    upload = st.file_uploader("크롭할 영상을 선택하세요" if crop else "여백을 추가할 영상을 선택하세요", type=VIDEO_TYPES, key=f"{prefix}_uploader")
+    metadata_key = f"{prefix}_metadata"
+    result_key = f"{prefix}_result"
+    if not upload:
+        st.session_state.pop(metadata_key, None)
+        st.session_state.pop(result_key, None)
+        return
+    identity = file_identity(upload)
+    cache = st.session_state.get(metadata_key, {})
+    if identity not in cache:
+        cache = {}
+    w, h, duration = get_video_info(upload, cache, identity)
+    st.session_state[metadata_key] = cache
     if not w or not h:
+        st.session_state.pop(result_key, None)
         st.error("영상 정보를 읽을 수 없습니다.")
         return
     st.caption(f"원본: {w} × {h} / {ratio_label(w,h)} / {duration:.1f}초")
@@ -354,42 +394,53 @@ def video_section(mode):
     else:
         direction = f"상하 {bg_color} 여백" if w/h > target_ratio(fmt) else f"좌우 {bg_color} 여백" if w/h < target_ratio(fmt) else "여백 추가 불필요"
         st.info(f"목표 비율: **{fmt}**  \n원본: **{w} × {h}**  \n적용 방식: **{direction}**")
-    signature = (file_identity(upload), fmt, position, bg_color)
-    result_key = f"{prefix}_result"
+    signature = (identity, fmt, position, bg_color)
+    old_result = st.session_state.get(result_key)
+    if old_result and old_result[0] != signature:
+        st.session_state.pop(result_key)
     if st.button(f"🎬 {fmt} 영상 {'크롭' if crop else '여백 추가'} 시작", use_container_width=True, key=f"{prefix}_start"):
-        if not shutil.which("ffmpeg"):
-            st.error("FFmpeg가 설치되어 있지 않습니다.")
-        else:
-            try:
-                with st.spinner("영상 변환 중..."):
-                    data, original, output = transform_video(upload, fmt, mode, position, bg_color)
-                base = os.path.splitext(upload.name)[0]
-                ending = "crop" if crop else ("white_padding" if bg_color == "흰색" else "black_padding")
-                st.session_state[result_key] = (signature, data, f"{base}_{fmt.replace(':','x')}_{ending}.mp4", original, output)
-            except Exception as e:
-                st.session_state.pop(result_key, None)
-                st.error("❌ 영상 변환 실패")
-                st.caption(str(e))
+        try:
+            with st.spinner("영상 변환 중..."):
+                data, original, output = transform_video(upload, fmt, mode, position, bg_color)
+            base = os.path.splitext(upload.name)[0]
+            ending = "crop" if crop else ("white_padding" if bg_color == "흰색" else "black_padding")
+            st.session_state[result_key] = (signature, data, f"{base}_{fmt.replace(':','x')}_{ending}.mp4", original, output)
+        except Exception as e:
+            st.session_state.pop(result_key, None)
+            st.error("❌ 영상 변환 실패")
+            st.caption(str(e))
     result = st.session_state.get(result_key)
     if result and result[0] == signature:
         st.success("✅ 영상 변환 완료")
         st.caption(f"원본: {result[3][0]} × {result[3][1]} → 결과: {result[4][0]} × {result[4][1]} / {ratio_label(*result[4])}")
-        st.download_button("⬇️ 크롭 영상 다운로드" if crop else "⬇️ 여백 영상 다운로드", result[1], file_name=result[2], mime="video/mp4", use_container_width=True, key=f"{prefix}_download")
+        st.download_button("⬇️ 크롭 영상 다운로드" if crop else "⬇️ 여백 영상 다운로드", result[1], file_name=result[2], mime="video/mp4", use_container_width=True, key=f"{prefix}_download", on_click="ignore")
 
 
-st.title("📏 광고 소재 사이즈 검수 툴")
-st.caption("업로드하신 소재의 비율을 자동으로 체크합니다.")
-st.markdown("상세 내용은 [**[ 광고 소재 가이드 ]**](https://fastpaepr.myportfolio.com/1696f1f311accb) 확인 부탁드립니다.")
-validation_section()
-st.divider()
-option = st.session_state.get("check_type", "이미지")
-st.info(f"**💡 {option} 안내사항**\n\n- 다른 사이즈로 전달 주신 경우 위아래가 잘릴 수 있습니다.\n- 소재 위아래가 잘려 업로드 되더라도 이상이 없다면 진행하셔도 무관합니다.\n- **캐러셀 내 영상이 가로형(16:9)일 경우**: 위아래 검은색 또는 흰색 바를 추가하여 4:5로 업로드 가능합니다.\n- **주의**: 패스트페이퍼에서 별도 영상을 수정할 수 없습니다. 브랜드 측에서 수정하여 전달 필요합니다.")
-st.warning("**📢 공통 안내사항**\n\n1. 메타 가이드 상 해시태그는 **'#광고'를 포함한 5개까지** 가능합니다. (추가적인 해시태그는 댓글로 작성이 가능합니다.)\n\n2. 릴스 소재로 여러 미디어에 노출 시, 메타에서 '추천하지 않는 게시글'로 분류할 가능성이 있습니다. 이미지 에셋과 함께 **캐러셀 형태를 권장**드립니다. *이 내용은 매체 가이드가 아닌 메타 가이드인 점 참고 부탁드립니다.*")
-st.divider()
-image_section("crop")
-st.divider()
-image_section("padding")
-st.divider()
-video_section("crop")
-st.divider()
-video_section("padding")
+st.title("광고 소재 사이즈 검수")
+tool = st.radio(
+    "작업 선택",
+    ("소재 검수", "이미지 크롭", "이미지 여백", "영상 크롭", "영상 여백"),
+    horizontal=True,
+    key="tool",
+    label_visibility="collapsed",
+)
+
+if tool == "소재 검수":
+    validation_section()
+    with st.expander("광고 소재 가이드 및 전달 안내"):
+        st.markdown("[광고 소재 가이드](https://fastpaepr.myportfolio.com/1696f1f311accb)")
+        st.markdown(
+            "- 다른 비율의 소재는 게재 시 일부가 잘릴 수 있습니다. 잘린 상태로 게재해도 괜찮다면 진행하셔도 됩니다.\n"
+            "- 가로형 캐러셀 영상은 위아래 검은색 또는 흰색 여백을 추가한 4:5 영상으로 전달해 주세요. "
+            "패스트페이퍼에서 별도로 영상을 수정하지 않습니다.\n"
+            "- 해시태그는 `#광고`를 포함해 5개까지 사용하고, 추가 태그는 댓글에 작성해 주세요.\n"
+            "- 릴스 소재가 여러 미디어에 노출되면 메타에서 추천하지 않는 게시글로 분류될 수 있습니다. 이미지 소재와 함께 캐러셀 형태를 권장합니다. 이 내용은 메타 가이드에 관한 안내입니다."
+        )
+elif tool == "이미지 크롭":
+    image_section("crop")
+elif tool == "이미지 여백":
+    image_section("pad")
+elif tool == "영상 크롭":
+    video_section("crop")
+else:
+    video_section("pad")
