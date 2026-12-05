@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#ffffff">
+    <title>광고 소재 검수 | FASTPAPER</title>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="masthead"><span class="brand">FASTPAPER</span><span class="service">AD CHECKER</span></header>
+      <main>
+        <h1>광고 소재 검수</h1>
+        <p class="intro">소재의 규격을 확인하고 크롭하거나 여백을 추가하세요. 파일은 이 브라우저에서만 처리됩니다.</p>
+        <nav id="tools" class="tools" aria-label="작업 선택">
+          <button type="button" data-tool="check" aria-current="page">소재 검수</button>
+          <button type="button" data-tool="image-crop">이미지 크롭</button>
+          <button type="button" data-tool="image-pad">이미지 여백</button>
+          <button type="button" data-tool="video-crop">영상 크롭</button>
+          <button type="button" data-tool="video-pad">영상 여백</button>
+        </nav>
+        <section class="workspace" aria-labelledby="tool-title">
+          <h2 id="tool-title">소재 검수</h2>
+          <div id="options"></div>
+          <div id="drop" class="drop">
+            <strong>파일을 여기에 놓으세요</strong>
+            <span id="support"></span>
+            <label class="button" for="files">파일 선택</label>
+            <input id="files" type="file" class="visually-hidden" multiple aria-describedby="support">
+          </div>
+          <div id="workbar" class="workbar">
+            <p id="status" role="status" aria-live="polite"></p>
+            <progress id="progress" max="100" hidden aria-label="처리 진행률"></progress>
+            <div id="actions" class="actions">
+              <button type="button" id="start" class="primary" hidden>변환 시작</button>
+              <button type="button" id="cancel" hidden>작업 취소</button>
+              <button type="button" id="clear" hidden>파일 비우기</button>
+              <button type="button" id="copy" class="primary" hidden>검수 결과 전체 복사</button>
+              <button type="button" id="zip" hidden>ZIP 일괄 다운로드</button>
+            </div>
+          </div>
+          <ul id="results" class="results" aria-label="파일별 결과"></ul>
+          <details id="guide">
+            <summary>광고 소재 가이드 및 전달 안내</summary>
+            <p><a href="https://fastpaepr.myportfolio.com/1696f1f311accb" target="_blank" rel="noopener noreferrer">광고 소재 가이드</a></p>
+            <ul>
+              <li>다른 비율의 소재는 게재 시 일부가 잘릴 수 있습니다. 잘린 상태로 게재해도 괜찮다면 진행하셔도 됩니다.</li>
+              <li>가로형 캐러셀 영상은 위아래 검은색 또는 흰색 여백을 추가한 4:5 영상으로 전달해 주세요. 패스트페이퍼에서 별도로 영상을 수정하지 않습니다.</li>
+              <li>해시태그는 #광고를 포함해 5개까지 사용하고, 추가 태그는 댓글에 작성해 주세요.</li>
+              <li>릴스 소재가 여러 미디어에 노출되면 메타에서 추천하지 않는 게시글로 분류될 수 있습니다. 이미지 소재와 함께 캐러셀 형태를 권장합니다. 이 내용은 메타 가이드에 관한 안내입니다.</li>
+            </ul>
+          </details>
+          <noscript>파일을 검수하거나 변환하려면 JavaScript를 활성화해 주세요.</noscript>
+        </section>
+      </main>
+      <footer><a href="/licenses/FFmpeg-source.txt">FFmpeg 소스 및 라이선스</a></footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
