@@ -39,7 +39,7 @@ let check: Check = 'image';
 let entries: Entry[] = [];
 let active: AbortController | undefined;
 const renderURLs = new Set<string>();
-const temporaryURLs = new Map<string, ReturnType<typeof setTimeout>>();
+let releaseDownload: (() => void) | undefined;
 const isVideo = () => tool.startsWith('video');
 const isImage = () => tool.startsWith('image');
 const checkText = () => entries.map(entry => entry.message).filter(Boolean).join('\n');
@@ -260,7 +260,7 @@ function intake(files: File[]) {
     else if ('file' in policy && file.size > policy.file) detail = `파일 용량 ${mib(file.size)} · 한도 ${mib(policy.file)}`;
     else if (count >= batch.count) detail = `선택한 파일 ${files.length}개 · 최대 ${batch.count}개`;
     else if (total + file.size > batch.total) detail = `선택 용량 ${mib(total + file.size)} · 합계 한도 ${mib(batch.total)}`;
-    else if (expected === 'carousel' && kind === 'video' && videos >= limits.videoCheck.count) detail = `선택한 영상 ${files.filter(item => classify(item) === 'video').length}개 · 영상 최대 ${limits.videoCheck.count}개`;
+    else if (expected === 'carousel' && kind === 'video' && videos >= limits.videoCheck.count) detail = `영상 ${videos}개 선택됨 · 영상 최대 ${limits.videoCheck.count}개`;
     else if (expected === 'carousel' && kind === 'image' && images + file.size > limits.imageCheck.total) detail = `선택한 이미지 ${mib(images + file.size)} · 이미지 합계 한도 ${mib(limits.imageCheck.total)}`;
     if (detail) return { file, kind, rejected: true, status: 'fail',
       message: tool === 'check' ? `❌ ${file.name}: ${detail}` : detail } satisfies Entry;
@@ -398,6 +398,7 @@ function optionsChanged() {
 }
 
 function temporaryDownload(blob: Blob, name: string) {
+  releaseDownload?.();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -405,10 +406,13 @@ function temporaryDownload(blob: Blob, name: string) {
   document.body.append(anchor);
   anchor.click();
   anchor.remove();
-  temporaryURLs.set(url, setTimeout(() => {
+  const release = () => {
+    clearTimeout(timer);
     URL.revokeObjectURL(url);
-    temporaryURLs.delete(url);
-  }, 60_000));
+    releaseDownload = undefined;
+  };
+  const timer = setTimeout(release, 60_000);
+  releaseDownload = release;
 }
 
 function uniqueName(base: string, names: Set<string>) {
@@ -530,11 +534,7 @@ zip.addEventListener('click', () => void run(async signal => {
 }));
 window.addEventListener('pagehide', () => {
   active?.abort();
-  for (const [url, timeout] of temporaryURLs) {
-    URL.revokeObjectURL(url);
-    clearTimeout(timeout);
-  }
-  temporaryURLs.clear();
+  releaseDownload?.();
 });
 
 showOptions();
