@@ -125,6 +125,9 @@ export function mount(host: HTMLElement, initialFile?: File) {
   }
 
   const heading = element('h2', '썸네일 제작');
+  const disclaimer = '※ 해당 이미지는 썸네일 미리보기이며, 실제 게재 디자인과 일부 차이가 있을 수 있습니다. 최종 썸네일은 패스트페이퍼 디자인 가이드에 맞춰 제작 후 광고 게재 시안과 함께 전달드립니다.';
+  const guideNotice = element('p', disclaimer);
+  guideNotice.className = 'secondary';
   const drop = element('div');
   drop.className = 'drop thumb-drop';
   drop.append(picker(shared, '공통 원본 이미지 선택'), element('span', '이미지를 여기에 놓으세요 · JPG, PNG, WebP · 30 MiB 이하'));
@@ -142,7 +145,7 @@ export function mount(host: HTMLElement, initialFile?: File) {
   toggle.setAttribute('aria-expanded', 'false');
   const assetStatus = element('p', '전용 폰트와 로고를 불러오는 중…');
   assetStatus.setAttribute('role', 'status');
-  host.replaceChildren(heading, drop, panel, assetStatus, status, cards, toggle);
+  host.replaceChildren(heading, guideNotice, drop, panel, assetStatus, status, cards, toggle);
   function addDraft(index: number) {
     const card = element('article');
     card.className = 'thumb-card';
@@ -202,7 +205,9 @@ export function mount(host: HTMLElement, initialFile?: File) {
     const reset = element('button', '공통 원본 사용');
     reset.onclick = () => { d.source.version++; d.source.image?.close(); d.source.image = undefined; refresh([d]); };
     advanced.append(element('summary', '시안별 설정·이미지'), picker(d.source, '시안 이미지 교체'), reset, ownLabel, controls);
-    editor.append(element('h3', `시안 ${index}`), label, notice, advanced, actions);
+    const downloadNotice = element('p', disclaimer);
+    downloadNotice.className = 'secondary';
+    editor.append(element('h3', `시안 ${index}`), label, notice, advanced, actions, downloadNotice);
     card.append(preview, editor);
     card.hidden = index > 1;
     cards.append(card);
