@@ -217,6 +217,15 @@ function renderEntry(entry: Entry) {
     anchor.className = 'button';
     anchor.textContent = '다운로드';
     body.append(anchor);
+    if (entry.image) {
+      const edit = document.createElement('button');
+      edit.textContent = '썸네일로 사용';
+      edit.onclick = () => {
+        const output = entry.output;
+        if (output) void openThumbnail(new File([output.blob], output.name, { type: output.blob.type }));
+      };
+      body.append(edit);
+    }
   } else if (entry.image && !entry.error) {
     const button = document.createElement('button');
     button.disabled = Boolean(active || previewEntry || previewQueue.size);
@@ -260,6 +269,7 @@ function sync() {
   start.hidden = checking || !entries.some(entry => accepted(entry) && !entry.error) || Boolean(active);
   start.textContent = isVideo() ? '영상 변환 시작' : '전체 다운로드 준비';
   get('guide').hidden = !checking;
+  tools.querySelector<HTMLButtonElement>('[data-tool=thumbnail]')!.disabled = busy;
   start.disabled = busy;
   zip.disabled = busy;
   const apply = optionsPanel.querySelector('button');
@@ -612,9 +622,41 @@ function startConversion() {
   });
 }
 
+const thumbnail = get('thumbnail');
+const workspace = get('tool-title').closest('section')!;
+let thumbnailGeneration = 0;
+let closeThumbnail: (() => void) | undefined;
+async function openThumbnail(file?: File) {
+  if (!thumbnail.hidden || active || previewEntry || previewQueue.size) return;
+  const generation = ++thumbnailGeneration;
+  workspace.hidden = true;
+  thumbnail.hidden = false;
+  for (const button of tools.querySelectorAll<HTMLButtonElement>('[data-tool]')) {
+    if (button.dataset.tool === 'thumbnail') button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+  try {
+    const { mount } = await import('./thumbnail/studio');
+    if (generation === thumbnailGeneration) closeThumbnail = mount(thumbnail, file);
+  } catch {
+    if (generation === thumbnailGeneration) thumbnail.textContent = '썸네일 제작기를 불러오지 못했습니다. 메뉴를 다시 열어 주세요.';
+  }
+}
+
 tools.addEventListener('click', event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-tool]');
-  if (button) setTool(button.dataset.tool as Tool);
+  if (!button) return;
+  if (button.dataset.tool === 'thumbnail') { void openThumbnail(); return; }
+  if (!thumbnail.hidden) {
+    thumbnailGeneration++;
+    closeThumbnail?.();
+    closeThumbnail = undefined;
+    thumbnail.hidden = true;
+    workspace.hidden = false;
+    tools.querySelector('[data-tool=thumbnail]')!.removeAttribute('aria-current');
+    button.setAttribute('aria-current', 'page');
+  }
+  setTool(button.dataset.tool as Tool);
 });
 input.addEventListener('change', () => void select(Array.from(input.files ?? [])));
 for (const type of ['dragenter', 'dragover']) {
