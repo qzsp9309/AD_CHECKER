@@ -1,11 +1,13 @@
 import './style.css';
+import { copyReport, renderReview } from './review';
 import { mediaJob, checkSignal } from './jobs';
 import { checkDimensions, checkVideoSize, outputName, type ImageInfo, type VideoInfo } from './media';
 import { geometry, ratioLabel, ratios, verdict, type Check, type Options, type Status } from './rules';
 import { extension, imageTypes, limits, mib, videoTypes } from './settings';
 
-type Tool = 'check' | 'image-crop' | 'image-pad' | 'video-crop' | 'video-pad';
+type Tool = 'check' | 'image' | 'video';
 type Entry = {
+  options?: Options;
   file: File;
   kind?: 'image' | 'video';
   image?: ImageInfo;
@@ -38,11 +40,15 @@ let tool: Tool = 'check';
 let check: Check = 'image';
 let entries: Entry[] = [];
 let active: AbortController | undefined;
-const renderURLs = new Set<string>();
+const rows = new Map<Entry, { row: HTMLLIElement; urls: string[] }>();
+let reviewEntries: Entry[] = [];
+let previewController: AbortController | undefined;
+let previewEntry: Entry | undefined;
+const previewQueue = new Set<Entry>();
 let releaseDownload: (() => void) | undefined;
 const isVideo = () => tool.startsWith('video');
 const isImage = () => tool.startsWith('image');
-const checkText = () => entries.map(entry => entry.message).filter(Boolean).join('\n');
+const checkText = () => copyReport(entries, check);
 
 function announce(message: string, value?: number) {
   statusText.textContent = message;
@@ -87,6 +93,20 @@ function showOptions() {
     });
     return;
   }
+  choose('mode', '수정 방식', [['crop', '크롭'], ['pad', '여백 추가']], settings.mode, value => {
+    settings.mode = value as Options['mode'];
+    optionsChanged();
+  });
+  if (isImage()) {
+    const heading = document.createElement('h3');
+    heading.className = 'common-heading';
+    heading.textContent = '공통 설정';
+    optionsPanel.prepend(heading);
+    const apply = document.createElement('button');
+    apply.textContent = '전체 적용';
+    apply.onclick = () => updateImages(entries.filter(accepted), settings);
+    optionsPanel.append(apply);
+  }
   choose('ratio', '목표 비율', [['4:5', '4:5'], ['9:16', '9:16']], settings.target, value => {
     settings.target = value as Options['target'];
     optionsChanged();
@@ -119,63 +139,107 @@ const entryLabel = (entry: Entry) => entry.image ?? entry.video;
 const outputEntries = () => entries.flatMap(entry => entry.output ? [entry.output] : []);
 const accepted = (entry: Entry) => Boolean(entryLabel(entry)) && !entry.rejected;
 
-function link(blob: Blob, name: string) {
-  const anchor = document.createElement('a');
-  const url = URL.createObjectURL(blob);
-  renderURLs.add(url);
-  anchor.href = url;
-  anchor.download = name;
-  anchor.className = 'button';
-  anchor.textContent = '다운로드';
-  return anchor;
+function discardRows() {
+  for (const { urls } of rows.values()) urls.forEach(url => URL.revokeObjectURL(url));
+  rows.clear();
+  results.replaceChildren();
 }
 
-function renderRows() {
-  for (const url of renderURLs) URL.revokeObjectURL(url);
-  renderURLs.clear();
-  const rows = entries.map(entry => {
+function editControls(entry: Entry) {
+  const options = entry.options!;
+  const controls = document.createElement('div');
+  controls.className = 'local-options';
+  function selectOption(key: keyof Options, label: string, values: Record<string, string>) {
+    const wrapper = document.createElement('label');
+    wrapper.textContent = label;
+    const select = document.createElement('select');
+    for (const [value, text] of Object.entries(values)) select.add(new Option(text, value));
+    select.disabled = Boolean(active);
+    select.value = options[key];
+    select.onchange = () => updateImages([entry], { ...options, [key]: select.value });
+    wrapper.append(select);
+    controls.append(wrapper);
+  }
+  selectOption('target', '목표 비율', { '4:5': '4:5', '9:16': '9:16' });
+  selectOption('mode', '수정 방식', { crop: '크롭', pad: '여백 추가' });
+  if (options.mode === 'pad') selectOption('color', '여백 색상', { white: '흰색', black: '검은색' });
+  else {
+    const [a, b] = ratios[options.target];
+    const delta = entry.image!.width * b - entry.image!.height * a;
+    if (delta > 0) selectOption('x', '좌우 위치', { start: '좌측', center: '중앙', end: '우측' });
+    if (delta < 0) selectOption('y', '상하 위치', { start: '상단', center: '중앙', end: '하단' });
+  }
+  return controls;
+}
+
+function renderEntry(entry: Entry) {
+  if (tool === 'check') return;
+  let view = rows.get(entry);
+  if (!view) {
     const row = document.createElement('li');
     row.className = 'result';
-    const displayStatus = entry.status ?? (entry.error ? 'fail' : undefined);
-    if (displayStatus) {
-      const badge = document.createElement('span');
-      badge.className = `badge ${displayStatus}`;
-      badge.textContent = entry.rejected ? '처리 제외'
-        : ({ pass: '적합', fail: '부적합', warn: '주의' })[displayStatus];
-      row.append(badge);
-    }
-    if (entry.preview) {
-      const img = document.createElement('img');
-      img.alt = `${entry.file.name} 결과 미리보기`;
-      img.src = URL.createObjectURL(entry.preview);
-      renderURLs.add(img.src);
-      row.append(img);
-    }
-    const body = document.createElement('div');
-    body.className = 'result-body';
-    const title = document.createElement('strong');
-    title.textContent = entry.file.name;
-    body.append(title);
-    const info = entryLabel(entry);
-    const detail = [info ? `${dims(info)}px · ${ratioLabel(info)}` : mib(entry.file.size),
-      entry.video?.duration ? `${entry.video.duration.toFixed(2)}초` : '',
-      entry.video?.fps ? `${entry.video.fps}fps` : '', entry.video?.codec].filter(Boolean).join(' · ');
-    for (const message of [detail, entry.message, entry.description, entry.error]) {
-      if (!message) continue;
-      const paragraph = document.createElement('p');
-      paragraph.className = 'secondary';
-      paragraph.textContent = message;
-      body.append(paragraph);
-    }
-    if (entry.output && !active) body.append(link(entry.output.blob, entry.output.name));
-    row.append(body);
-    return row;
-  });
-  results.replaceChildren(...rows);
+    results.append(row);
+    view = { row, urls: [] };
+    rows.set(entry, view);
+  }
+  const { row, urls } = view;
+  urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+  row.replaceChildren();
+  const body = document.createElement('div');
+  body.className = 'result-body';
+  const title = document.createElement('strong');
+  title.textContent = entry.file.name;
+  row.append(title);
+  if (entry.preview) {
+    const img = document.createElement('img');
+    img.alt = entry.file.name + ' 결과 미리보기';
+    img.src = URL.createObjectURL(entry.preview);
+    urls.push(img.src);
+    row.append(img);
+  }
+  const info = entryLabel(entry);
+  const detail = [info ? '원본 ' + dims(info) + 'px' : '', entry.video?.duration ? entry.video.duration.toFixed(2) + '초' : '',
+    entry.video?.fps ? entry.video.fps + 'fps' : ''].filter(Boolean).join(' · ');
+  for (const message of [detail, entry.description, entry.message, entry.error]) {
+    if (!message) continue;
+    const paragraph = document.createElement('p');
+    paragraph.className = 'secondary';
+    paragraph.textContent = message;
+    body.append(paragraph);
+  }
+  row.append(body);
+  if (entry.image && entry.options) row.append(editControls(entry));
+  if (entry.output) {
+    const anchor = document.createElement('a');
+    anchor.href = URL.createObjectURL(entry.output.blob);
+    urls.push(anchor.href);
+    anchor.download = entry.output.name;
+    anchor.className = 'button';
+    anchor.textContent = '다운로드';
+    body.append(anchor);
+  } else if (entry.image && !entry.error) {
+    const button = document.createElement('button');
+    button.disabled = Boolean(active || previewEntry || previewQueue.size);
+    button.textContent = '이 파일 다운로드';
+    button.onclick = () => void run(async signal => {
+      await imageOutputs(signal, [entry]);
+      if (entry.output) temporaryDownload(entry.output.blob, entry.output.name);
+    });
+    row.append(button);
+  }
+}
+
+function transfer(kind: 'image' | 'video', files: File[]) {
+  const target = kind === 'video' && check === 'video' ? '9:16' : '4:5';
+  setTool(kind);
+  settings.target = target;
+  showOptions();
+  void select(files);
 }
 
 function sync() {
   const checking = tool === 'check';
+  const busy = Boolean(active || previewQueue.size || previewEntry);
   const allowance = isImage() ? limits.image : isVideo() ? limits.video
     : check === 'image' ? limits.imageCheck : check === 'video' ? limits.videoCheck : limits.carousel;
   const images = isImage() || (checking && check !== 'video');
@@ -192,20 +256,44 @@ function sync() {
   cancel.hidden = !active;
   clear.hidden = !entries.length || Boolean(active);
   copy.hidden = !checking || !checkText() || Boolean(active);
-  zip.hidden = !isImage() || outputEntries().length < 2 || Boolean(active);
+  zip.hidden = !isImage() || outputEntries().length < 2 || entries.some(entry => accepted(entry) && !entry.error && !entry.output) || Boolean(active);
   start.hidden = checking || !entries.some(entry => accepted(entry) && !entry.error) || Boolean(active);
-  start.textContent = isVideo() ? '영상 변환 시작' : '다운로드 준비';
+  start.textContent = isVideo() ? '영상 변환 시작' : '전체 다운로드 준비';
   get('guide').hidden = !checking;
-  renderRows();
+  start.disabled = busy;
+  zip.disabled = busy;
+  const apply = optionsPanel.querySelector('button');
+  if (apply) apply.disabled = Boolean(active);
+  for (const control of results.querySelectorAll<HTMLSelectElement>('select')) control.disabled = Boolean(active);
+  for (const button of results.querySelectorAll('button')) button.disabled = busy;
+  results.classList.toggle('images', isImage());
+  get('review').hidden = !checking;
+  if (!checking) get('review').replaceChildren();
+  if (checking) renderReview(entries, check, busy, transfer);
+}
+
+function resetViews() {
+  previewQueue.clear();
+  previewController?.abort();
+  discardRows();
+  releaseDownload?.();
 }
 
 function setTool(next: Tool) {
   if (next === tool) return;
   active?.abort();
   active = undefined;
-  entries = [];
+  if (tool === 'check') {
+    for (const entry of entries.filter(item => !item.status)) {
+      entry.rejected = true;
+      entry.message = '검수가 중단되었습니다.';
+    }
+    reviewEntries = entries;
+  }
+  resetViews();
   tool = next;
-  settings.mode = next.endsWith('pad') ? 'pad' : 'crop';
+  entries = next === 'check' ? reviewEntries : [];
+  Object.assign(settings, { target: '4:5', mode: 'crop', x: 'center', y: 'center', color: 'black' });
   for (const button of tools.querySelectorAll<HTMLButtonElement>('button')) {
     if (button.dataset.tool === tool) {
       button.setAttribute('aria-current', 'page');
@@ -263,7 +351,7 @@ function intake(files: File[]) {
     else if (expected === 'carousel' && kind === 'video' && videos >= limits.videoCheck.count) detail = `영상 ${videos}개 선택됨 · 영상 최대 ${limits.videoCheck.count}개`;
     else if (expected === 'carousel' && kind === 'image' && images + file.size > limits.imageCheck.total) detail = `선택한 이미지 ${mib(images + file.size)} · 이미지 합계 한도 ${mib(limits.imageCheck.total)}`;
     if (detail) return { file, kind, rejected: true, status: 'fail',
-      message: tool === 'check' ? `❌ ${file.name}: ${detail}` : detail } satisfies Entry;
+      message: detail } satisfies Entry;
     count++;
     total += file.size;
     videos += Number(kind === 'video');
@@ -285,9 +373,7 @@ async function inspect(entry: Entry, signal: AbortSignal) {
     }
     const size = entryLabel(entry);
     if (tool === 'check' && entry.kind && size) {
-      const result = verdict(entry.file.name, size, entry.kind, check);
-      entry.status = result.status;
-      entry.message = result.text;
+      entry.status = verdict(size, entry.kind, check);
     }
   } catch (error) {
     checkSignal(signal);
@@ -295,42 +381,77 @@ async function inspect(entry: Entry, signal: AbortSignal) {
     entry.status = 'fail';
     if (tool === 'check') {
       const wording = entry.kind === 'image' ? '파일을 읽는 중 오류가 발생했습니다.' : '영상 데이터를 읽을 수 없습니다.';
-      entry.message = `❌ ${entry.file.name}: ${wording}`;
+      entry.message = wording;
     }
     entry.error = errorText(error);
   }
 }
 
-async function preparePreviews(signal: AbortSignal) {
-  const options = { ...settings };
-  for (const entry of entries) {
-    if (!accepted(entry)) continue;
-    checkSignal(signal);
-    entry.error = undefined;
-    try {
-      const info = entryLabel(entry)!;
-      const output = geometry(info, options, Boolean(entry.video));
-      if (entry.video) checkVideoSize(entry.video, output);
-      if (entry.image) checkDimensions(output, limits.image.pixels, limits.image.side, '결과');
-      const note = output.unchanged ? ' · 목표 비율 충족'
-        : options.mode === 'pad' ? (output.width > info.width && output.height === info.height ? ' · 좌우 여백'
-          : output.height > info.height && output.width === info.width ? ' · 상하 여백'
-            : (output.width - info.width >= output.height - info.height ? ' · 좌우 여백' : ' · 상하 여백'))
-          : '';
-      entry.description = `예상 결과 ${dims(output)}px${note}`;
-      if (entry.image) {
-        entry.preview = await mediaJob<Blob>({
-          action: 'render-image', file: entry.file, info: entry.image, options, preview: true,
-        }, signal, limits.image.timeout);
-        if (entry.image.animated && !output.unchanged) entry.description += ' · WebP 첫 프레임 사용';
-      }
-    } catch (error) {
-      checkSignal(signal);
-      entry.error = errorText(error);
-      entry.description = undefined;
+async function prepareEntry(entry: Entry, signal: AbortSignal) {
+  const options = { ...(entry.options ?? settings) };
+  checkSignal(signal);
+  entry.error = undefined;
+  try {
+    const info = entryLabel(entry)!;
+    const output = geometry(info, options, Boolean(entry.video));
+    if (entry.video) checkVideoSize(entry.video, output);
+    if (entry.image) checkDimensions(output, limits.image.pixels, limits.image.side, '결과');
+    const note = output.unchanged ? ' · 목표 비율 충족'
+      : options.mode === 'pad' ? (output.width > info.width && output.height === info.height ? ' · 좌우 여백'
+        : output.height > info.height && output.width === info.width ? ' · 상하 여백'
+          : (output.width - info.width >= output.height - info.height ? ' · 좌우 여백' : ' · 상하 여백'))
+        : '';
+    entry.description = `예상 결과 ${dims(output)}px${note}`;
+    if (entry.image) {
+      entry.preview = await mediaJob<Blob>({
+        action: 'render-image', file: entry.file, info: entry.image, options, preview: true,
+      }, signal, limits.image.timeout);
+      if (entry.image.animated && !output.unchanged) entry.description += ' · WebP 첫 프레임 사용';
     }
-    renderRows();
+  } catch (error) {
+    checkSignal(signal);
+    entry.error = errorText(error);
+    entry.description = undefined;
   }
+  checkSignal(signal);
+  renderEntry(entry);
+}
+
+async function drainPreviews() {
+  if (previewEntry) return;
+  while (previewQueue.size) {
+    const entry = previewQueue.values().next().value!;
+    previewQueue.delete(entry);
+    previewEntry = entry;
+    const controller = new AbortController();
+    previewController = controller;
+    try {
+      await prepareEntry(entry, controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) announce(errorText(error));
+    } finally {
+      previewEntry = undefined;
+      previewController = undefined;
+    }
+  }
+  sync();
+}
+
+function updateImages(items: Entry[], options: Options) {
+  if (active) return;
+  for (const entry of items) {
+    if (entry.options && (Object.keys(options) as (keyof Options)[]).every(key => entry.options![key] === options[key])) continue;
+    if (entry === previewEntry) previewController?.abort();
+    entry.options = { ...options };
+    entry.output = undefined;
+    entry.preview = undefined;
+    entry.description = undefined;
+    entry.error = undefined;
+    previewQueue.add(entry);
+    renderEntry(entry);
+  }
+  sync();
+  void drainPreviews();
 }
 
 async function playable(file: File, signal: AbortSignal) {
@@ -364,19 +485,25 @@ async function playable(file: File, signal: AbortSignal) {
 async function select(files: File[]) {
   if (!files.length || active) return;
   input.value = '';
+  resetViews();
   entries = intake(files);
+  if (tool === 'check') reviewEntries = entries;
+  for (const entry of entries) {
+    if (isImage()) entry.options = { ...settings };
+    renderEntry(entry);
+  }
   await run(async signal => {
     const pending = entries.filter(entry => !entry.rejected);
     for (const [index, entry] of pending.entries()) {
       announce(`파일 확인 중… ${index + 1}/${pending.length}`);
       await inspect(entry, signal);
-      renderRows();
+      renderEntry(entry);
     }
     if (tool !== 'check') {
       announce('예상 결과 확인 중…');
       showOptions();
       for (const field of optionsPanel.querySelectorAll('fieldset')) field.disabled = true;
-      await preparePreviews(signal);
+      for (const entry of entries.filter(accepted)) await prepareEntry(entry, signal);
     }
     announce(`파일 ${entries.length}개 확인 완료`);
   });
@@ -384,15 +511,12 @@ async function select(files: File[]) {
 
 function optionsChanged() {
   showOptions();
-  if (tool === 'check') return;
-  for (const entry of entries) {
-    entry.output = undefined;
-    entry.preview = undefined;
-  }
-  if (!entries.some(accepted)) { sync(); return; }
+  if (!isVideo()) { sync(); return; }
+  const entry = entries.find(accepted);
+  if (!entry) return;
+  entry.output = undefined;
   void run(async signal => {
-    announce('예상 결과 확인 중…');
-    await preparePreviews(signal);
+    await prepareEntry(entry, signal);
     announce('변환 설정을 적용했습니다.');
   });
 }
@@ -424,14 +548,16 @@ function uniqueName(base: string, names: Set<string>) {
   return name;
 }
 
-async function imageOutputs(signal: AbortSignal, options: Options) {
-  const pending = entries.filter(entry => entry.image && accepted(entry) && !entry.error);
-  const names = new Set<string>();
-  let total = 0;
-  const suffix = options.mode === 'pad' ? `_${options.color}_padding` : '';
+async function imageOutputs(signal: AbortSignal, items = entries) {
+  const pending = items.filter(entry => entry.image && accepted(entry) && !entry.error && !entry.output);
+  const existing = outputEntries();
+  const names = new Set(existing.map(output => output.name.toLowerCase()));
+  let total = existing.reduce((sum, output) => sum + output.blob.size, 0);
   for (const [index, entry] of pending.entries()) {
     announce(`이미지 준비 중… ${index + 1}/${pending.length}`);
     try {
+      const options = entry.options!;
+      const suffix = options.mode === 'pad' ? `_${options.color}_padding` : '';
       const info = entry.image!;
       const blob = await mediaJob<Blob>({ action: 'render-image', file: entry.file, info, options, preview: false }, signal, limits.image.timeout);
       if (total + blob.size > limits.image.results) throw new Error(`이미지 결과 합계 한도 ${mib(limits.image.results)}를 넘었습니다. 파일을 나누어 처리해 주세요.`);
@@ -441,7 +567,8 @@ async function imageOutputs(signal: AbortSignal, options: Options) {
       checkSignal(signal);
       entry.error = errorText(error);
     }
-    renderRows();
+    renderEntry(entry);
+    sync();
   }
   announce(`이미지 ${outputEntries().length}개 다운로드 준비 완료`);
 }
@@ -449,12 +576,13 @@ async function imageOutputs(signal: AbortSignal, options: Options) {
 function startConversion() {
   void run(async signal => {
     const options = { ...settings };
-    for (const entry of entries) entry.output = undefined;
     if (isImage()) {
-      await imageOutputs(signal, options);
+      await imageOutputs(signal);
     } else {
       const entry = entries.find(item => item.video && accepted(item) && !item.error);
       if (!entry?.video) return;
+      entry.output = undefined;
+      renderEntry(entry);
       try {
         const proposed = geometry(entry.video, options, true);
         let result;
@@ -473,6 +601,7 @@ function startConversion() {
         const suffix = options.mode === 'crop' ? '_crop' : `_${options.color}_padding`;
         entry.output = { blob, name: outputName(entry.file.name, options.target, suffix, 'mp4') };
         entry.description = `결과 ${dims(output)}px · ${options.target}${original ? ' · 원본 파일' : ''}`;
+        renderEntry(entry);
         announce('영상 다운로드 준비 완료');
       } catch (error) {
         checkSignal(signal);
@@ -500,9 +629,19 @@ drop.addEventListener('drop', event => {
   void select(Array.from(event.dataTransfer?.files ?? []));
 });
 start.addEventListener('click', startConversion);
-cancel.addEventListener('click', () => active?.abort());
+cancel.addEventListener('click', () => {
+  active?.abort();
+  if (tool === 'check') {
+    for (const entry of entries.filter(item => !item.status)) {
+      entry.rejected = true;
+      entry.message = '검수가 중단되었습니다.';
+    }
+  }
+});
 clear.addEventListener('click', () => {
   input.value = '';
+  resetViews();
+  if (tool === 'check') reviewEntries = [];
   entries = [];
   announce('');
   showOptions();
@@ -529,7 +668,7 @@ zip.addEventListener('click', () => void run(async signal => {
   const files = outputEntries();
   const blob = await mediaJob<Blob>({ action: 'zip', files }, signal, limits.image.timeout);
   checkSignal(signal);
-  temporaryDownload(blob, `${settings.target.replace(':', 'x')}_${settings.mode === 'crop' ? 'crop' : 'padding'}.zip`);
+  temporaryDownload(blob, '수정_이미지.zip');
   announce(`이미지 ${files.length}개를 ZIP으로 저장했습니다.`);
 }));
 window.addEventListener('pagehide', () => {

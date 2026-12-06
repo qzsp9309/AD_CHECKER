@@ -22,21 +22,10 @@ export function ratioLabel(size: Size) {
     .sort((left, right) => delta(left) - delta(right))[0] ?? `${(size.width / size.height).toFixed(3)}:1`;
 }
 
-export function verdict(name: string, size: Size, kind: 'image' | 'video', check: Check): { status: Status; text: string } {
-  const dims = `${size.width}x${size.height}`;
-  const description = `${dims}, ${ratioLabel(size)}`;
-  if (matches(size, kind === 'image' || check === 'carousel' ? '4:5' : '9:16')) {
-    return { status: 'pass', text: `✅ ${name}: 이상없음 (${description})` };
-  }
-  if (kind === 'image') {
-    return { status: 'fail', text: `❌ ${name}: 이미지 사이즈가 틀립니다. 4:5 사이즈로 수정이 필요합니다. (현재 ${description})` };
-  }
-  if (check === 'video') {
-    return { status: 'warn', text: `⚠️ ${name}: 현재 사이즈가 ${dims} (${ratioLabel(size)})입니다. 9:16 사이즈가 아니므로, 그대로 진행 시 위아래가 잘려 업로드됩니다.` };
-  }
-  return matches(size, '16:9')
-    ? { status: 'fail', text: `❌ ${name}: 가로형(16:9) 영상입니다. 위아래 검은색 또는 흰색 바를 추가하여 4:5 비율로 수정 후 전달 부탁드립니다. (패스트페이퍼 수정 불가, 현재 ${dims})` }
-    : { status: 'warn', text: `⚠️ ${name}: 4:5 비율이 아닙니다. 그대로 진행 시 위아래가 잘릴 수 있습니다. (현재 ${description})` };
+export function verdict(size: Size, kind: 'image' | 'video', check: Check): Status {
+  if (matches(size, kind === 'video' && check === 'video' ? '9:16' : '4:5')) return 'pass';
+  if (kind === 'image' || (check === 'carousel' && matches(size, '16:9'))) return 'fail';
+  return 'warn';
 }
 
 const offset = (gap: number, position: Position) =>

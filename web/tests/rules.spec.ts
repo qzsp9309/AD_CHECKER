@@ -6,10 +6,9 @@ test('one pixel review tolerance and advertiser decisions', () => {
   expect(matches({ width: 1082, height: 1350 }, '4:5')).toBe(false);
   expect(ratioLabel({ width: 1024, height: 768 })).toBe('1.333:1');
   const size = { width: 1920, height: 1080 };
-  expect(verdict('clip.mov', size, 'video', 'video').text).toBe(
-    '⚠️ clip.mov: 현재 사이즈가 1920x1080 (16:9)입니다. 9:16 사이즈가 아니므로, 그대로 진행 시 위아래가 잘려 업로드됩니다.');
-  expect(verdict('clip.mov', size, 'video', 'carousel').status).toBe('fail');
-  expect(verdict('clip.mov', { width: 1080, height: 1920 }, 'video', 'carousel').status).toBe('warn');
+  expect(verdict(size, 'video', 'video')).toBe('warn');
+  expect(verdict(size, 'video', 'carousel')).toBe('fail');
+  expect(verdict({ width: 1080, height: 1920 }, 'video', 'carousel')).toBe('warn');
 });
 
 test('left, right, top, bottom and center crop offsets preserve pixel coordinates', () => {

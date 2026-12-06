@@ -46,7 +46,8 @@ try {
   for (const sample of cases.filter(item => !selected.length || selected.includes(item.name))) {
     const file = makeFile(sample);
     await page.goto(process.env.AD_CHECKER_URL || 'http://127.0.0.1:3000/');
-    await page.getByRole('button', { name: '영상 여백' }).click();
+    await page.getByRole('button', { name: '영상 수정' }).click();
+    await page.getByText('여백 추가', { exact: true }).click();
     await page.getByText(sample.target, { exact: true }).click();
     await page.locator('#files').setInputFiles(file);
     const start = page.locator('#start');
