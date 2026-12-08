@@ -35,11 +35,24 @@ export function renderReview(entries: ReviewEntry[], check: Check, busy: boolean
   panel.replaceChildren();
   if (!entries.length) return;
   const labels = { pass: '적합', fail: '수정 필요', warn: '주의', blocked: '검수 불가' };
-  const summary = document.createElement('p');
+  const heading = document.createElement('h3');
+  heading.textContent = '검수 결과';
+  const summary = document.createElement('ul');
   summary.className = 'summary';
-  summary.textContent = [`전체 ${entries.length}`, ...Object.entries(labels).map(([key, label]) =>
-    `${label} ${entries.filter(entry => state(entry) === key).length}`)].join('　');
-  panel.append(summary);
+  const totals = { pass: 0, fail: 0, warn: 0, blocked: 0 };
+  for (const entry of entries) {
+    const status = state(entry);
+    if (status) totals[status]++;
+  }
+  for (const [key, label] of Object.entries({ all: '전체', ...labels })) {
+    const item = document.createElement('li');
+    const count = document.createElement('strong');
+    count.textContent = String(key === 'all' ? entries.length : totals[key as keyof typeof totals]);
+    item.className = key;
+    item.append(label, ' ', count);
+    summary.append(item);
+  }
+  panel.append(heading, summary);
   const images = entries.filter(entry => entry.kind === 'image' && state(entry) === 'fail');
   if (images.length) {
     const button = document.createElement('button');
@@ -50,6 +63,9 @@ export function renderReview(entries: ReviewEntry[], check: Check, busy: boolean
   }
   const scroll = document.createElement('div');
   scroll.className = 'table-scroll';
+  scroll.tabIndex = 0;
+  scroll.setAttribute('role', 'region');
+  scroll.setAttribute('aria-label', '검수 결과 표 스크롤');
   const table = document.createElement('table');
   table.setAttribute('aria-label', '파일별 검수 결과');
   const header = table.createTHead().insertRow();
@@ -69,7 +85,7 @@ export function renderReview(entries: ReviewEntry[], check: Check, busy: boolean
     for (const value of [entry.file.name, info ? `${info.width} × ${info.height}` : '—',
       info ? ratioLabel(info) : '—', entry.kind ? targetFor(entry, check) : '—']) row.insertCell().textContent = value;
     const badge = document.createElement('span');
-    badge.className = 'badge ' + (status === 'blocked' ? 'fail' : status || '');
+    badge.className = 'badge ' + (status ?? 'pending');
     badge.textContent = status ? labels[status] : '확인 대기';
     row.insertCell().append(badge);
     const action = row.insertCell();

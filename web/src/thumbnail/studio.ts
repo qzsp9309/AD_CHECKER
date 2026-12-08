@@ -139,13 +139,28 @@ export function mount(host: HTMLElement, initialFile?: File) {
     else status.textContent = '공통 원본 이미지를 한 개 선택해 주세요.';
   };
   const panel = settingsPanel(common, () => refresh(drafts.filter(d => !d.custom)));
-  panel.prepend(element('legend', '공통 설정'));
+  const sharedSettings = element('section');
+  sharedSettings.className = 'thumb-common';
+  sharedSettings.append(element('h3', '공통 설정'), panel);
   const cards = element('div');
+  cards.className = 'thumb-drafts';
+  const toolbar = element('div');
+  toolbar.className = 'thumb-toolbar';
   const toggle = element('button', '추가 시안 펼치기');
   toggle.setAttribute('aria-expanded', 'false');
   const assetStatus = element('p', '전용 폰트와 로고를 불러오는 중…');
   assetStatus.setAttribute('role', 'status');
-  host.replaceChildren(heading, guideNotice, drop, panel, assetStatus, status, cards, toggle);
+  const sidebar = element('div');
+  sidebar.className = 'thumb-sidebar';
+  sidebar.append(drop, sharedSettings, guideNotice);
+  const stage = element('div');
+  stage.className = 'thumb-stage';
+  toolbar.append(element('h3', '시안 작업'), toggle);
+  stage.append(toolbar, assetStatus, status, cards);
+  const layout = element('div');
+  layout.className = 'thumb-layout';
+  layout.append(sidebar, stage);
+  host.replaceChildren(heading, layout);
   function addDraft(index: number) {
     const card = element('article');
     card.className = 'thumb-card';
@@ -207,14 +222,15 @@ export function mount(host: HTMLElement, initialFile?: File) {
     advanced.append(element('summary', '시안별 설정·이미지'), picker(d.source, '시안 이미지 교체'), reset, ownLabel, controls);
     const downloadNotice = element('p', disclaimer);
     downloadNotice.className = 'secondary';
-    editor.append(element('h3', `시안 ${index}`), label, notice, advanced, actions, downloadNotice);
-    card.append(preview, editor);
+    editor.append(label, notice, advanced, actions, downloadNotice);
+    card.append(element('h4', `시안 ${index}`), preview, editor);
     card.hidden = index > 1;
     cards.append(card);
   }
   for (let i = 1; i <= 3; i++) addDraft(i);
   toggle.onclick = () => {
     expanded = !expanded;
+    cards.classList.toggle('is-expanded', expanded);
     for (const d of drafts.slice(1)) {
       d.card.hidden = !expanded;
       if (!expanded) { pending.delete(d); d.canvas.width = d.canvas.height = 1; }

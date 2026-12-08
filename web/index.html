@@ -7,21 +7,29 @@
     <title>광고 소재 검수 | FASTPAPER</title>
   </head>
   <body>
-    <div class="shell">
-      <header class="masthead"><span class="brand">FASTPAPER</span><span class="service">AD CHECKER</span></header>
-      <main>
-        <h1>광고 소재 검수</h1>
-        <p class="intro">소재의 규격을 확인하고 크롭하거나 여백을 추가하세요. 파일은 이 브라우저에서만 처리됩니다.</p>
+    <a class="skip-link" href="#main">작업 화면으로 이동</a>
+    <header class="masthead">
+      <div class="masthead-inner shell">
+        <div class="identity"><span class="brand">FASTPAPER</span><span class="service">AD CHECKER</span></div>
         <nav id="tools" class="tools" aria-label="작업 선택">
           <button type="button" data-tool="check" aria-current="page">소재 검수</button>
           <button type="button" data-tool="image">이미지 수정</button>
           <button type="button" data-tool="video">영상 수정</button>
           <button type="button" data-tool="thumbnail">썸네일 제작</button>
         </nav>
+      </div>
+    </header>
+    <div class="shell">
+      <main id="main" tabindex="-1">
+        <div class="page-heading">
+          <h1>광고 소재 검수</h1>
+          <p class="intro">소재의 규격을 확인하고 크롭하거나 여백을 추가하세요. 파일은 이 브라우저에서만 처리됩니다.</p>
+        </div>
         <section class="workspace" aria-labelledby="tool-title">
           <h2 id="tool-title">소재 검수</h2>
           <div id="options"></div>
           <div id="drop" class="drop">
+            <span class="drop-icon" aria-hidden="true">↑</span>
             <strong>파일을 여기에 놓으세요</strong>
             <span id="support"></span>
             <label class="button" for="files">파일 선택</label>

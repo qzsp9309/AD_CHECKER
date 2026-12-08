@@ -40,7 +40,7 @@ let tool: Tool = 'check';
 let check: Check = 'image';
 let entries: Entry[] = [];
 let active: AbortController | undefined;
-const rows = new Map<Entry, { row: HTMLLIElement; urls: string[] }>();
+const rows = new Map<Entry, { row: HTMLLIElement; urls: string[]; closePreview?: () => void }>();
 let reviewEntries: Entry[] = [];
 let previewController: AbortController | undefined;
 let previewEntry: Entry | undefined;
@@ -140,7 +140,10 @@ const outputEntries = () => entries.flatMap(entry => entry.output ? [entry.outpu
 const accepted = (entry: Entry) => Boolean(entryLabel(entry)) && !entry.rejected;
 
 function discardRows() {
-  for (const { urls } of rows.values()) urls.forEach(url => URL.revokeObjectURL(url));
+  for (const { urls, closePreview } of rows.values()) {
+    closePreview?.();
+    urls.forEach(url => URL.revokeObjectURL(url));
+  }
   rows.clear();
   results.replaceChildren();
 }
@@ -183,6 +186,8 @@ function renderEntry(entry: Entry) {
     rows.set(entry, view);
   }
   const { row, urls } = view;
+  view.closePreview?.();
+  view.closePreview = undefined;
   urls.splice(0).forEach(url => URL.revokeObjectURL(url));
   row.replaceChildren();
   const body = document.createElement('div');
@@ -190,12 +195,71 @@ function renderEntry(entry: Entry) {
   const title = document.createElement('strong');
   title.textContent = entry.file.name;
   row.append(title);
-  if (entry.preview) {
-    const img = document.createElement('img');
-    img.alt = entry.file.name + ' 결과 미리보기';
-    img.src = URL.createObjectURL(entry.preview);
-    urls.push(img.src);
-    row.append(img);
+  if (entry.preview || entry.video) {
+    const stage = document.createElement('div');
+    stage.className = 'media-stage';
+    row.append(stage);
+    if (entry.preview) {
+      const img = document.createElement('img');
+      img.alt = entry.file.name + ' 결과 미리보기';
+      img.src = URL.createObjectURL(entry.preview);
+      urls.push(img.src);
+      const figure = document.createElement('figure');
+      const caption = document.createElement('figcaption');
+      caption.textContent = '결과 미리보기';
+      figure.append(caption, img);
+      stage.append(figure);
+    }
+    const compare = document.createElement('details');
+    compare.className = 'media-compare';
+    compare.name = 'media-compare';
+    const summary = document.createElement('summary');
+    summary.textContent = entry.video && entry.output ? '원본·결과 재생' : entry.video ? '원본 재생' : '원본 보기';
+    compare.append(summary);
+    stage.append(compare);
+    const media = document.createElement('div');
+    media.className = 'media-original';
+    compare.append(media);
+    const previewUrls: string[] = [];
+    const releasePreview = () => {
+      for (const video of media.querySelectorAll('video')) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+      media.replaceChildren();
+      previewUrls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    };
+    view.closePreview = releasePreview;
+    compare.ontoggle = () => {
+      if (!compare.isConnected) return;
+      releasePreview();
+      if (!compare.open) return;
+      const sources: { blob: Blob; label: string }[] = [{ blob: entry.file, label: '원본' }];
+      if (entry.video && entry.output) sources.push({ blob: entry.output.blob, label: '결과' });
+      for (const source of sources) {
+        const figure = document.createElement('figure');
+        const caption = document.createElement('figcaption');
+        caption.textContent = source.label;
+        const player = entry.video ? document.createElement('video') : document.createElement('img');
+        const fallback = document.createElement('p');
+        fallback.hidden = true;
+        fallback.className = 'secondary';
+        fallback.textContent = '브라우저에서 이 파일을 미리 볼 수 없습니다.';
+        player.onerror = () => { fallback.hidden = false; player.hidden = true; };
+        if (player instanceof HTMLVideoElement) {
+          player.controls = true;
+          player.preload = 'none';
+          player.playsInline = true;
+          player.setAttribute('aria-label', source.label + ' 영상');
+        } else player.alt = entry.file.name + ' 원본';
+        const url = URL.createObjectURL(source.blob);
+        previewUrls.push(url);
+        player.src = url;
+        figure.append(caption, player, fallback);
+        media.append(figure);
+      }
+    };
   }
   const info = entryLabel(entry);
   const detail = [info ? '원본 ' + dims(info) + 'px' : '', entry.video?.duration ? entry.video.duration.toFixed(2) + '초' : '',
@@ -203,18 +267,18 @@ function renderEntry(entry: Entry) {
   for (const message of [detail, entry.description, entry.message, entry.error]) {
     if (!message) continue;
     const paragraph = document.createElement('p');
-    paragraph.className = 'secondary';
+    paragraph.className = message === entry.error ? 'secondary error' : 'secondary';
     paragraph.textContent = message;
     body.append(paragraph);
   }
-  row.append(body);
   if (entry.image && entry.options) row.append(editControls(entry));
+  row.append(body);
   if (entry.output) {
     const anchor = document.createElement('a');
     anchor.href = URL.createObjectURL(entry.output.blob);
     urls.push(anchor.href);
     anchor.download = entry.output.name;
-    anchor.className = 'button';
+    anchor.className = 'button primary';
     anchor.textContent = '다운로드';
     body.append(anchor);
     if (entry.image) {
@@ -230,11 +294,12 @@ function renderEntry(entry: Entry) {
     const button = document.createElement('button');
     button.disabled = Boolean(active || previewEntry || previewQueue.size);
     button.textContent = '이 파일 다운로드';
+    button.className = 'primary';
     button.onclick = () => void run(async signal => {
       await imageOutputs(signal, [entry]);
       if (entry.output) temporaryDownload(entry.output.blob, entry.output.name);
     });
-    row.append(button);
+    body.append(button);
   }
 }
 
@@ -271,6 +336,8 @@ function sync() {
   get('guide').hidden = !checking;
   tools.querySelector<HTMLButtonElement>('[data-tool=thumbnail]')!.disabled = busy;
   start.disabled = busy;
+  start.classList.toggle('primary', zip.hidden);
+  zip.classList.toggle('primary', !zip.hidden);
   zip.disabled = busy;
   const apply = optionsPanel.querySelector('button');
   if (apply) apply.disabled = Boolean(active);
@@ -629,6 +696,7 @@ let closeThumbnail: (() => void) | undefined;
 async function openThumbnail(file?: File) {
   if (!thumbnail.hidden || active || previewEntry || previewQueue.size) return;
   const generation = ++thumbnailGeneration;
+  for (const preview of results.querySelectorAll<HTMLDetailsElement>('.media-compare[open]')) preview.open = false;
   workspace.hidden = true;
   thumbnail.hidden = false;
   for (const button of tools.querySelectorAll<HTMLButtonElement>('[data-tool]')) {
