@@ -69,7 +69,7 @@ export function renderReview(entries: ReviewEntry[], check: Check, busy: boolean
   const table = document.createElement('table');
   table.setAttribute('aria-label', '파일별 검수 결과');
   const header = table.createTHead().insertRow();
-  for (const label of ['파일명', '실제 해상도', '현재 비율', '목표 비율', '검수 상태', '사유·작업']) {
+  for (const label of ['파일명', '검수 상태', '실제 해상도', '현재 비율', '목표 비율', '사유·작업']) {
     const th = document.createElement('th');
     th.scope = 'col';
     th.textContent = label;
@@ -82,12 +82,13 @@ export function renderReview(entries: ReviewEntry[], check: Check, busy: boolean
     const status = state(entry);
     const reason = status === 'blocked' ? entry.message || '파일 판독 실패'
       : status === 'warn' ? '게재 시 잘림 가능' : status === 'fail' ? '비율 불일치' : '';
-    for (const value of [entry.file.name, info ? `${info.width} × ${info.height}` : '—',
-      info ? ratioLabel(info) : '—', entry.kind ? targetFor(entry, check) : '—']) row.insertCell().textContent = value;
+    row.insertCell().textContent = entry.file.name;
     const badge = document.createElement('span');
     badge.className = 'badge ' + (status ?? 'pending');
     badge.textContent = status ? labels[status] : '확인 대기';
     row.insertCell().append(badge);
+    for (const value of [info ? `${info.width} × ${info.height}` : '—',
+      info ? ratioLabel(info) : '—', entry.kind ? targetFor(entry, check) : '—']) row.insertCell().textContent = value;
     const action = row.insertCell();
     action.textContent = reason;
     if (entry.kind === 'video' && (status === 'fail' || status === 'warn')) {

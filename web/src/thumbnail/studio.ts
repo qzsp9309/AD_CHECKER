@@ -120,7 +120,11 @@ export function mount(host: HTMLElement, initialFile?: File) {
     input.type = 'file';
     input.accept = '.jpg,.jpeg,.png,.webp';
     input.onchange = () => { const file = input.files?.[0]; input.value = ''; if (file) load(source, file); };
-    label.append(input);
+    const button = element('span', '파일 선택');
+    button.className = 'button';
+    button.setAttribute('aria-hidden', 'true');
+    input.className = 'visually-hidden';
+    label.append(button, input);
     return label;
   }
 

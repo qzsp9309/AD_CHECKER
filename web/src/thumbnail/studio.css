@@ -3,7 +3,8 @@
 .thumb-sidebar { display: grid; align-content: start; gap: 12px; }
 .thumb-drop { padding: 12px; text-align: left; justify-items: start; }
 .thumb-picker { display: grid; gap: 6px; font-size: .85rem; font-weight: 650; }
-.thumb-picker input { width: 100%; font: inherit; }
+.thumb-picker .button { justify-self: start; }
+.thumb-picker:focus-within .button { outline: 2px solid #696000; outline-offset: 3px; }
 .thumb-common { padding: 12px; border: 1px solid var(--line); }
 .thumb-settings { display: flex; flex-wrap: wrap; align-items: end; gap: 9px 12px; }
 .thumb-common .thumb-settings { margin-top: 8px; }
