@@ -19,13 +19,13 @@ test('lazy thumbnail assets, independent drafts, clipboard and full-resolution P
   await page.locator('[data-tool=thumbnail]').click();
   const studio = page.locator('#thumbnail');
   const cards = studio.locator('article');
-  await expect(studio.locator('article:visible')).toHaveCount(1);
+  await expect(studio.locator('article:visible')).toHaveCount(3);
+  await expect(studio.getByText(/실제 게재 디자인과 일부 차이/)).toHaveCount(1);
   await studio.getByLabel('공통 원본 이미지 선택').setInputFiles(fixture('red'));
   const first = cards.nth(0);
   await first.getByLabel('제목 문구').fill('패스트페이퍼\n광고 시안');
   await first.getByRole('button', { name: '문구 복사' }).click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('패스트페이퍼\n광고 시안');
-  await studio.getByText('추가 시안 펼치기').click();
   await expect(studio.locator('article:visible')).toHaveCount(3);
   for (const [i, ratio] of ['4:5', '9:16', '1:1'].entries()) {
     const card = cards.nth(i);
@@ -49,8 +49,6 @@ test('lazy thumbnail assets, independent drafts, clipboard and full-resolution P
     expect(png.readUInt32BE(20)).toBe([1350, 1920, 1080][i]);
     expect(png.equals(Buffer.from(encoded, 'base64'))).toBe(true);
   }
-  await studio.getByText('추가 시안 접기').click();
-  await studio.getByText('추가 시안 펼치기').click();
   await expect(cards.nth(1).getByLabel('제목 문구')).toHaveValue('독립 시안 1');
   await expect(cards.nth(1).locator('.thumb-preview p')).toHaveText('blue.png');
   await expect(first.locator('.thumb-preview p')).toHaveText('red.png');

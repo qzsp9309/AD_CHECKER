@@ -67,7 +67,7 @@ test('image previews, original passthrough, white pad, JPEG 4:4:4, lossless WebP
   await page.locator('#options').getByText('9:16', { exact: true }).click();
   await page.locator('#options').getByText('흰색', { exact: true }).click();
   await page.locator('#files').setInputFiles(['portrait.png', 'portrait.jpg', 'portrait.webp'].map(file));
-  await expect(page.getByRole('img')).toHaveCount(3);
+  await expect(page.locator('#results').getByRole('img')).toHaveCount(3);
   await expect(page.getByText('예상 결과 80 × 142px · 상하 여백').first()).toBeVisible();
   await page.getByRole('button', { name: '전체 다운로드 준비' }).click();
   const [zip] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'ZIP 일괄 다운로드' }).click()]);
@@ -187,7 +187,7 @@ test('grouped review clipboard, summary and original file handoff', async ({ pag
     { name: '손상.png', mimeType: 'image/png', buffer: Buffer.from('invalid') }]);
   await page.locator('#copy').click();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
-    '전달 주신 소재 중 아래 파일은 4:5 규격으로 수정이 필요합니다.\n\n[1.250:1 → 4:5]\n- 원본 A.jpg\n- 원본 B.jpg\n\n[1:1 → 4:5]\n- 네모.png\n\n아래 소재는 검수할 수 없습니다.\n\n[파일을 읽는 중 오류가 발생했습니다.]\n- 손상.png');
+    '전달 주신 소재 중 아래 파일은 4:5 규격으로 수정이 필요합니다.\n\n[5:4 → 4:5]\n- 원본 A.jpg\n- 원본 B.jpg\n\n[1:1 → 4:5]\n- 네모.png\n\n아래 소재는 검수할 수 없습니다.\n\n[파일을 읽는 중 오류가 발생했습니다.]\n- 손상.png');
   await expect(page.locator('.summary')).toContainText('수정 필요 3');
   await page.getByRole('button', { name: '수정 필요 이미지 3개 수정' }).click();
   await expect(page.locator('#results img')).toHaveCount(3);

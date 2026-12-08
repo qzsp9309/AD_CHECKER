@@ -14,12 +14,18 @@ export function matches({ width, height }: Size, ratio: Ratio) {
 }
 
 export function ratioLabel(size: Size) {
+  if (!Number.isSafeInteger(size.width) || !Number.isSafeInteger(size.height) || size.width < 1 || size.height < 1) return '—';
   const delta = (ratio: Ratio) => {
     const [a, b] = ratios[ratio];
     return Math.abs(size.width - size.height * a / b);
   };
-  return (Object.keys(ratios) as Ratio[]).filter(ratio => matches(size, ratio))
-    .sort((left, right) => delta(left) - delta(right))[0] ?? `${(size.width / size.height).toFixed(3)}:1`;
+  const standard = (Object.keys(ratios) as Ratio[]).filter(ratio => matches(size, ratio))
+    .sort((left, right) => delta(left) - delta(right))[0];
+  if (standard) return standard;
+  let a = size.width;
+  let b = size.height;
+  while (b !== 0) [a, b] = [b, a % b];
+  return `${size.width / a}:${size.height / a}`;
 }
 
 export function verdict(size: Size, kind: 'image' | 'video', check: Check): Status {

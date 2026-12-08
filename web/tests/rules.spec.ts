@@ -4,7 +4,9 @@ import { matches, geometry, ratioLabel, verdict } from '../src/rules';
 test('one pixel review tolerance and advertiser decisions', () => {
   expect(matches({ width: 1081, height: 1350 }, '4:5')).toBe(true);
   expect(matches({ width: 1082, height: 1350 }, '4:5')).toBe(false);
-  expect(ratioLabel({ width: 1024, height: 768 })).toBe('1.333:1');
+  expect(ratioLabel({ width: 1024, height: 768 })).toBe('4:3');
+  expect(ratioLabel({ width: 1080, height: 1920 })).toBe('9:16');
+  expect(ratioLabel({ width: 1170, height: 2000 })).toBe('117:200');
   const size = { width: 1920, height: 1080 };
   expect(verdict(size, 'video', 'video')).toBe('warn');
   expect(verdict(size, 'video', 'carousel')).toBe('fail');

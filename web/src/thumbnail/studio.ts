@@ -51,7 +51,7 @@ function settingsPanel(settings: Settings, change: () => void) {
 
 interface Source { image?: ImageBitmap; name?: string; version: number }
 interface Draft {
-  index: number; source: Source; custom?: Settings; card: HTMLElement; title: HTMLTextAreaElement;
+  index: number; source: Source; custom?: Settings; title: HTMLTextAreaElement;
   canvas: HTMLCanvasElement; save: HTMLButtonElement; notice: HTMLElement; filename: HTMLElement;
 }
 export function mount(host: HTMLElement, initialFile?: File) {
@@ -62,7 +62,6 @@ export function mount(host: HTMLElement, initialFile?: File) {
   const pending = new Set<Draft>();
   const urls = new Map<string, ReturnType<typeof setTimeout>>();
   let queue = Promise.resolve();
-  let expanded = false;
   let frame = 0;
   let logo: HTMLImageElement | undefined;
   const status = element('p');
@@ -81,13 +80,11 @@ export function mount(host: HTMLElement, initialFile?: File) {
     } else d.notice.textContent = '';
   }
   function refresh(items = drafts) {
-    for (const d of items) if (!d.card.hidden) { pending.add(d); d.save.disabled = true; }
+    for (const d of items) { pending.add(d); d.save.disabled = true; }
     if (!frame) frame = requestAnimationFrame(() => {
       frame = 0;
       for (const d of pending) {
-        if (!d.card.hidden) {
-          try { draw(d); } catch (e) { d.save.disabled = true; error(e); }
-        }
+        try { draw(d); } catch (e) { d.save.disabled = true; error(e); }
       }
       pending.clear();
     });
@@ -131,7 +128,7 @@ export function mount(host: HTMLElement, initialFile?: File) {
   const heading = element('h2', '썸네일 제작');
   const disclaimer = '※ 해당 이미지는 썸네일 미리보기이며, 실제 게재 디자인과 일부 차이가 있을 수 있습니다. 최종 썸네일은 패스트페이퍼 디자인 가이드에 맞춰 제작 후 광고 게재 시안과 함께 전달드립니다.';
   const guideNotice = element('p', disclaimer);
-  guideNotice.className = 'secondary';
+  guideNotice.className = 'secondary thumb-disclaimer';
   const drop = element('div');
   drop.className = 'drop thumb-drop';
   drop.append(picker(shared, '공통 원본 이미지 선택'), element('span', '이미지를 여기에 놓으세요 · JPG, PNG, WebP · 30 MiB 이하'));
@@ -150,21 +147,19 @@ export function mount(host: HTMLElement, initialFile?: File) {
   cards.className = 'thumb-drafts';
   const toolbar = element('div');
   toolbar.className = 'thumb-toolbar';
-  const toggle = element('button', '추가 시안 펼치기');
-  toggle.setAttribute('aria-expanded', 'false');
   const assetStatus = element('p', '전용 폰트와 로고를 불러오는 중…');
   assetStatus.setAttribute('role', 'status');
   const sidebar = element('div');
   sidebar.className = 'thumb-sidebar';
-  sidebar.append(drop, sharedSettings, guideNotice);
+  sidebar.append(drop, sharedSettings);
   const stage = element('div');
   stage.className = 'thumb-stage';
-  toolbar.append(element('h3', '시안 작업'), toggle);
+  toolbar.append(element('h3', '시안 작업'));
   stage.append(toolbar, assetStatus, status, cards);
   const layout = element('div');
   layout.className = 'thumb-layout';
   layout.append(sidebar, stage);
-  host.replaceChildren(heading, layout);
+  host.replaceChildren(heading, layout, guideNotice);
   function addDraft(index: number) {
     const card = element('article');
     card.className = 'thumb-card';
@@ -188,7 +183,7 @@ export function mount(host: HTMLElement, initialFile?: File) {
     const save = element('button', 'PNG 다운로드');
     save.className = 'primary';
     save.disabled = true;
-    const d: Draft = { index, source: { version: 0 }, card, canvas, filename, title, notice, save };
+    const d: Draft = { index, source: { version: 0 }, canvas, filename, title, notice, save };
     drafts.push(d);
     title.oninput = () => refresh([d]);
     const copy = element('button', '문구 복사');
@@ -224,25 +219,11 @@ export function mount(host: HTMLElement, initialFile?: File) {
     const reset = element('button', '공통 원본 사용');
     reset.onclick = () => { d.source.version++; d.source.image?.close(); d.source.image = undefined; refresh([d]); };
     advanced.append(element('summary', '시안별 설정·이미지'), picker(d.source, '시안 이미지 교체'), reset, ownLabel, controls);
-    const downloadNotice = element('p', disclaimer);
-    downloadNotice.className = 'secondary';
-    editor.append(label, notice, advanced, actions, downloadNotice);
+    editor.append(label, notice, advanced, actions);
     card.append(element('h4', `시안 ${index}`), preview, editor);
-    card.hidden = index > 1;
     cards.append(card);
   }
   for (let i = 1; i <= 3; i++) addDraft(i);
-  toggle.onclick = () => {
-    expanded = !expanded;
-    cards.classList.toggle('is-expanded', expanded);
-    for (const d of drafts.slice(1)) {
-      d.card.hidden = !expanded;
-      if (!expanded) { pending.delete(d); d.canvas.width = d.canvas.height = 1; }
-    }
-    toggle.textContent = expanded ? '추가 시안 접기' : '추가 시안 펼치기';
-    toggle.setAttribute('aria-expanded', String(expanded));
-    if (expanded) refresh(drafts.slice(1));
-  };
   refresh();
   loadAssets().then(value => {
     if (!lifetime.signal.aborted) { logo = value; assetStatus.remove(); refresh(); }
